@@ -26,6 +26,7 @@ from collections import namedtuple
 # ---------------------------------------------------------------------------
 
 Match = namedtuple("Match", ["row", "col_start", "col_end", "text", "pattern_name"])
+RenderConfig = namedtuple("RenderConfig", ["hint_fg", "highlight_fg", "backdrop"])
 
 # ---------------------------------------------------------------------------
 # Built-in patterns
@@ -271,9 +272,7 @@ def render_overlay(
     typed: str,
     rows: int,
     cols: int,
-    hint_fg: str = "green",
-    highlight_fg: str = "yellow",
-    backdrop: bool = True,
+    config: RenderConfig,
 ) -> str:
     """Render the full screen overlay with hints displayed on matches."""
 
@@ -289,8 +288,8 @@ def render_overlay(
         v.sort(key=lambda x: x[0])
 
     output_lines: list[str] = []
-    hint_style = ansi_hint_style(hint_fg)
-    hl_style = ansi_highlight_style(highlight_fg)
+    hint_style = ansi_hint_style(config.hint_fg)
+    hl_style = ansi_highlight_style(config.highlight_fg)
     dim = ansi_dim()
     reset = ansi_reset()
 
@@ -300,7 +299,7 @@ def render_overlay(
 
         if not row_matches:
             # No matches on this line — dim everything
-            if backdrop:
+            if config.backdrop:
                 output_lines.append(dim + plain[:cols] + reset)
             else:
                 output_lines.append(plain[:cols])
@@ -313,7 +312,7 @@ def render_overlay(
             # Text before this match
             if pos < col_start:
                 segment = plain[pos:col_start]
-                if backdrop:
+                if config.backdrop:
                     parts.append(dim + segment + reset)
                 else:
                     parts.append(segment)
@@ -337,7 +336,7 @@ def render_overlay(
         # Remaining text after last match
         if pos < len(plain):
             remaining = plain[pos:]
-            if backdrop:
+            if config.backdrop:
                 parts.append(dim + remaining + reset)
             else:
                 parts.append(remaining)
@@ -386,6 +385,8 @@ def copy_to_clipboard(text: str) -> None:
     OSC 52 is supported by kitty and most modern terminals.
     Falls back to platform clipboard tools if needed.
     """
+    # Lazy imports: these modules are only needed when a selection is made,
+    # and kitty imports this file at load time for handle_result.
     import base64
     import subprocess
 
@@ -399,12 +400,37 @@ def copy_to_clipboard(text: str) -> None:
         pass
 
     # Also try platform tools as a belt-and-suspenders approach
-    for cmd in (["pbcopy"], ["kitten", "clipboard"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["wl-copy"]):
+    clipboard_cmds = [
+        ["pbcopy"],
+        ["kitten", "clipboard"],
+        ["xclip", "-selection", "clipboard"],
+        ["xsel", "--clipboard", "--input"],
+        ["wl-copy"],
+    ]
+    for cmd in clipboard_cmds:
         try:
             subprocess.run(cmd, input=text.encode("utf-8"), check=True, capture_output=True)
             return
         except (FileNotFoundError, subprocess.CalledProcessError):
             continue
+
+
+# ---------------------------------------------------------------------------
+# Terminal raw mode
+# ---------------------------------------------------------------------------
+
+class raw_tty:
+    """Context manager for reading from /dev/tty in raw mode."""
+
+    def __enter__(self):
+        self.fd = os.open("/dev/tty", os.O_RDONLY)
+        self.old = termios.tcgetattr(self.fd)
+        tty.setraw(self.fd)
+        return self.fd
+
+    def __exit__(self, *exc):
+        termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
+        os.close(self.fd)
 
 
 # ---------------------------------------------------------------------------
@@ -419,6 +445,7 @@ def read_key(fd: int) -> str:
     b = ch[0]
     if b == 27:  # ESC or escape sequence
         # Try to read more (arrow keys etc.)
+        # Lazy import: select is only needed during the interactive loop.
         import select
         if select.select([fd], [], [], 0.05)[0]:
             extra = os.read(fd, 10)
@@ -436,6 +463,79 @@ def read_key(fd: int) -> str:
 # ---------------------------------------------------------------------------
 # Main (runs in overlay window)
 # ---------------------------------------------------------------------------
+
+def run_input_loop(
+    tty_fd: int,
+    matches: list[Match],
+    hint_to_match: dict[str, list[int]],
+    plain_lines: list[str],
+    alphabet: str,
+    rows: int,
+    cols: int,
+    config: RenderConfig,
+) -> str | None:
+    """Read keystrokes and return selected match text, or None if cancelled."""
+    typed = ""
+
+    def redraw():
+        sys.stdout.write(render_overlay(
+            plain_lines, matches, hint_to_match, typed,
+            rows, cols, config,
+        ))
+        sys.stdout.flush()
+
+    redraw()
+
+    while True:
+        key = read_key(tty_fd)
+
+        if key in ("ESC", "CTRL-C"):
+            return None
+
+        if key == "BACKSPACE":
+            if typed:
+                typed = typed[:-1]
+            redraw()
+            continue
+
+        if key.startswith("ESC+"):
+            # Ignore escape sequences (arrow keys etc.)
+            continue
+
+        if len(key) != 1:
+            continue
+
+        # Check if this character is in the alphabet
+        if key.lower() not in alphabet:
+            continue
+
+        new_typed = typed + key.lower()
+
+        # Filter hints
+        remaining = _filter_hints(hint_to_match, new_typed)
+
+        if not remaining:
+            # No hints match — ignore this keypress
+            continue
+
+        typed = new_typed
+
+        # Check for exact match — if typed equals a known hint, select it
+        if typed in hint_to_match:
+            # Only auto-select if no other hints share this as a prefix
+            # (e.g., hint "a" shouldn't fire if "as" and "ad" also exist)
+            longer_hints = [h for h in remaining if h != typed]
+            if not longer_hints:
+                return matches[hint_to_match[typed][0]].text
+
+        # If only one hint remains and fully typed, select it
+        if len(remaining) == 1:
+            hint = list(remaining.keys())[0]
+            if hint == typed:
+                return matches[remaining[hint][0]].text
+
+        redraw()
+
 
 def main(args: list[str]) -> str | None:
     """Entry point for the kitten overlay.
@@ -476,9 +576,11 @@ def main(args: list[str]) -> str | None:
     opts = parser.parse_args(args[1:])
     pattern_names = [p.strip() for p in opts.patterns.split(",") if p.strip()]
     alphabet = opts.alphabet
-    hint_fg = opts.hint_fg
-    highlight_fg = opts.highlight_fg
-    backdrop = not opts.no_backdrop
+    config = RenderConfig(
+        hint_fg=opts.hint_fg,
+        highlight_fg=opts.highlight_fg,
+        backdrop=not opts.no_backdrop,
+    )
 
     # Read screen content from stdin (piped by kitty based on type_of_input)
     screen_text = sys.stdin.read()
@@ -500,14 +602,8 @@ def main(args: list[str]) -> str | None:
         sys.stdout.write("\x1b[H\x1b[2J")
         sys.stdout.write(ansi_dim() + "toes: no matches found. Press any key." + ansi_reset())
         sys.stdout.flush()
-        tty_fd = os.open("/dev/tty", os.O_RDONLY)
-        old_tty = termios.tcgetattr(tty_fd)
-        try:
-            tty.setraw(tty_fd)
-            os.read(tty_fd, 1)
-        finally:
-            termios.tcsetattr(tty_fd, termios.TCSADRAIN, old_tty)
-            os.close(tty_fd)
+        with raw_tty() as fd:
+            os.read(fd, 1)
         return None
 
     # Generate hints
@@ -520,89 +616,18 @@ def main(args: list[str]) -> str | None:
 
     # Map hint -> match indices
     hint_to_match: dict[str, list[int]] = {}
-
     for hint, (text, indices) in zip(hint_labels, unique_texts.items()):
         hint_to_match[hint] = indices
 
     # Pre-compute stripped lines once (used by render_overlay on every keypress)
     plain_lines = [strip_ansi(line) for line in lines]
 
-    # We need a separate fd for reading keys since stdin has the screen content
-    # Open /dev/tty for keyboard input
-    tty_fd = os.open("/dev/tty", os.O_RDONLY)
-    old_settings = termios.tcgetattr(tty_fd)
-
-    def redraw():
-        sys.stdout.write(render_overlay(
-            plain_lines, matches, hint_to_match, typed,
-            rows, cols, hint_fg, highlight_fg, backdrop,
-        ))
-        sys.stdout.flush()
-
-    try:
-        tty.setraw(tty_fd)
-
-        typed = ""
-        redraw()
-
-        while True:
-            key = read_key(tty_fd)
-
-            if key in ("ESC", "CTRL-C"):
-                return None
-
-            if key == "BACKSPACE":
-                if typed:
-                    typed = typed[:-1]
-                redraw()
-                continue
-
-            if key.startswith("ESC+"):
-                # Ignore escape sequences (arrow keys etc.)
-                continue
-
-            if len(key) != 1:
-                continue
-
-            # Check if this character is in the alphabet
-            if key.lower() not in alphabet:
-                continue
-
-            new_typed = typed + key.lower()
-
-            # Filter hints
-            remaining = _filter_hints(hint_to_match, new_typed)
-
-            if not remaining:
-                # No hints match — ignore this keypress
-                continue
-
-            typed = new_typed
-
-            # Check for exact match — if typed equals a known hint, select it
-            if typed in hint_to_match:
-                # Only auto-select if no other hints share this as a prefix
-                # (e.g., hint "a" shouldn't fire if "as" and "ad" also exist)
-                longer_hints = [h for h in remaining if h != typed]
-                if not longer_hints:
-                    selected = matches[hint_to_match[typed][0]].text
-                    copy_to_clipboard(selected)
-                    return selected
-
-            # If only one hint remains and fully typed, select it
-            if len(remaining) == 1:
-                hint = list(remaining.keys())[0]
-                if hint == typed:
-                    match_indices = remaining[hint]
-                    selected = matches[match_indices[0]].text
-                    copy_to_clipboard(selected)
-                    return selected
-
-            redraw()
-
-    finally:
-        termios.tcsetattr(tty_fd, termios.TCSADRAIN, old_settings)
-        os.close(tty_fd)
+    # Run the interactive hint selection loop
+    with raw_tty() as fd:
+        return run_input_loop(
+            fd, matches, hint_to_match, plain_lines,
+            alphabet, rows, cols, config,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -614,5 +639,6 @@ from kittens.tui.handler import result_handler  # noqa: E402
 
 @result_handler(type_of_input="text")
 def handle_result(args: list[str], answer: str | None, target_window_id: int, boss) -> None:
-    """Called after main() returns. Clipboard copy is handled in main() via OSC 52."""
-    pass
+    """Called after main() returns. Copies the selected text to the clipboard."""
+    if answer:
+        copy_to_clipboard(answer)
