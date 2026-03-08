@@ -18,8 +18,6 @@ import sys
 import os
 import tty
 import termios
-import struct
-import fcntl
 import argparse
 from collections import namedtuple
 
@@ -91,6 +89,11 @@ _GROUP_EXTRACT_PATTERNS = {"git-status", "git-diff"}
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b\]8;[^\x07]*\x07")
 
+ANSI_COLORS = {
+    "green": "32", "red": "31", "blue": "34", "magenta": "35",
+    "cyan": "36", "yellow": "33", "white": "37",
+}
+
 def strip_ansi(text: str) -> str:
     """Remove ANSI escape sequences from text."""
     return ANSI_ESCAPE_RE.sub("", text)
@@ -106,22 +109,12 @@ def ansi_dim() -> str:
 
 def ansi_hint_style(fg: str = "green") -> str:
     """Bold hint label styling."""
-    colors = {
-        "green": "32", "red": "31", "blue": "34", "magenta": "35",
-        "cyan": "36", "yellow": "33", "white": "37",
-    }
-    code = colors.get(fg, "32")
-    return f"\x1b[1;{code}m"
+    return f"\x1b[1;{ANSI_COLORS.get(fg, '32')}m"
 
 
 def ansi_highlight_style(fg: str = "yellow") -> str:
     """Highlighted matched text styling."""
-    colors = {
-        "green": "32", "red": "31", "blue": "34", "magenta": "35",
-        "cyan": "36", "yellow": "33", "white": "37",
-    }
-    code = colors.get(fg, "33")
-    return f"\x1b[{code}m"
+    return f"\x1b[{ANSI_COLORS.get(fg, '33')}m"
 
 
 # ---------------------------------------------------------------------------
@@ -130,11 +123,8 @@ def ansi_highlight_style(fg: str = "yellow") -> str:
 
 def get_terminal_size():
     """Get terminal rows and columns."""
-    try:
-        result = struct.unpack("hh", fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\x00" * 4))
-        return result[0], result[1]
-    except Exception:
-        return 24, 80
+    s = os.get_terminal_size()
+    return s.lines, s.columns
 
 
 # ---------------------------------------------------------------------------
@@ -193,18 +183,7 @@ def find_matches(lines: list[str], pattern_names: list[str]) -> list[Match]:
         if not overlaps:
             filtered.append(match)
 
-    # Deduplicate identical text (optional: keep first occurrence only)
-    seen_texts: dict[str, int] = {}
-    deduped: list[Match] = []
-    for match in filtered:
-        if match.text not in seen_texts:
-            seen_texts[match.text] = len(deduped)
-            deduped.append(match)
-        else:
-            # Still keep it — different positions get the same hint
-            deduped.append(match)
-
-    return deduped
+    return filtered
 
 
 # ---------------------------------------------------------------------------
@@ -286,9 +265,8 @@ def _generate_prefix_free(hints: list[str], needed: int, alpha: list[str], prefi
 # ---------------------------------------------------------------------------
 
 def render_overlay(
-    lines: list[str],
+    plain_lines: list[str],
     matches: list[Match],
-    hints: list[str],
     hint_to_match: dict[str, list[int]],
     typed: str,
     rows: int,
@@ -299,14 +277,16 @@ def render_overlay(
 ) -> str:
     """Render the full screen overlay with hints displayed on matches."""
 
-    # Build a mapping of (row, col_start) -> (hint, match_index)
-    pos_to_hint: dict[tuple[int, int], tuple[str, int]] = {}
-    active_hints = _filter_hints(hints, hint_to_match, typed)
+    # Build a mapping of row -> [(col_start, col_end, hint, match_index)]
+    active_hints = _filter_hints(hint_to_match, typed)
 
+    row_to_hints: dict[int, list[tuple[int, int, str, int]]] = {}
     for hint, match_indices in active_hints.items():
         for idx in match_indices:
             m = matches[idx]
-            pos_to_hint[(m.row, m.col_start)] = (hint, idx)
+            row_to_hints.setdefault(m.row, []).append((m.col_start, m.col_end, hint, idx))
+    for v in row_to_hints.values():
+        v.sort(key=lambda x: x[0])
 
     output_lines: list[str] = []
     hint_style = ansi_hint_style(hint_fg)
@@ -314,16 +294,9 @@ def render_overlay(
     dim = ansi_dim()
     reset = ansi_reset()
 
-    for row_idx, line in enumerate(lines[:rows]):
-        plain = strip_ansi(line)
-
+    for row_idx, plain in enumerate(plain_lines[:rows]):
         # Collect matches on this row
-        row_matches: list[tuple[int, int, str, int]] = []  # (col_start, col_end, hint, match_idx)
-        for (r, cs), (hint, midx) in pos_to_hint.items():
-            if r == row_idx:
-                m = matches[midx]
-                row_matches.append((m.col_start, m.col_end, hint, midx))
-        row_matches.sort(key=lambda x: x[0])
+        row_matches = row_to_hints.get(row_idx, [])
 
         if not row_matches:
             # No matches on this line — dim everything
@@ -390,7 +363,6 @@ def render_overlay(
 
 
 def _filter_hints(
-    hints: list[str],
     hint_to_match: dict[str, list[int]],
     typed: str,
 ) -> dict[str, list[int]]:
@@ -548,34 +520,30 @@ def main(args: list[str]) -> str | None:
 
     # Map hint -> match indices
     hint_to_match: dict[str, list[int]] = {}
-    hints_for_match: list[str] = [""] * len(matches)  # hint label per match index
 
     for hint, (text, indices) in zip(hint_labels, unique_texts.items()):
         hint_to_match[hint] = indices
-        for idx in indices:
-            hints_for_match[idx] = hint
 
-    all_hints = list(hint_to_match.keys())
-
-    # Enter raw mode for keyboard input
-    stdin_fd = sys.stdin.fileno()
+    # Pre-compute stripped lines once (used by render_overlay on every keypress)
+    plain_lines = [strip_ansi(line) for line in lines]
 
     # We need a separate fd for reading keys since stdin has the screen content
     # Open /dev/tty for keyboard input
     tty_fd = os.open("/dev/tty", os.O_RDONLY)
     old_settings = termios.tcgetattr(tty_fd)
 
+    def redraw():
+        sys.stdout.write(render_overlay(
+            plain_lines, matches, hint_to_match, typed,
+            rows, cols, hint_fg, highlight_fg, backdrop,
+        ))
+        sys.stdout.flush()
+
     try:
         tty.setraw(tty_fd)
 
         typed = ""
-
-        # Initial render
-        sys.stdout.write(render_overlay(
-            lines, matches, all_hints, hint_to_match, typed,
-            rows, cols, hint_fg, highlight_fg, backdrop,
-        ))
-        sys.stdout.flush()
+        redraw()
 
         while True:
             key = read_key(tty_fd)
@@ -586,12 +554,7 @@ def main(args: list[str]) -> str | None:
             if key == "BACKSPACE":
                 if typed:
                     typed = typed[:-1]
-                # Re-render
-                sys.stdout.write(render_overlay(
-                    lines, matches, all_hints, hint_to_match, typed,
-                    rows, cols, hint_fg, highlight_fg, backdrop,
-                ))
-                sys.stdout.flush()
+                redraw()
                 continue
 
             if key.startswith("ESC+"):
@@ -608,11 +571,7 @@ def main(args: list[str]) -> str | None:
             new_typed = typed + key.lower()
 
             # Filter hints
-            remaining = {
-                h: indices
-                for h, indices in hint_to_match.items()
-                if h.startswith(new_typed)
-            }
+            remaining = _filter_hints(hint_to_match, new_typed)
 
             if not remaining:
                 # No hints match — ignore this keypress
@@ -639,12 +598,7 @@ def main(args: list[str]) -> str | None:
                     copy_to_clipboard(selected)
                     return selected
 
-            # Re-render with updated typed state
-            sys.stdout.write(render_overlay(
-                lines, matches, all_hints, hint_to_match, typed,
-                rows, cols, hint_fg, highlight_fg, backdrop,
-            ))
-            sys.stdout.flush()
+            redraw()
 
     finally:
         termios.tcsetattr(tty_fd, termios.TCSADRAIN, old_settings)
