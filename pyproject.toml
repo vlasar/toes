@@ -1,0 +1,15 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "E402",   # module-level import not at top (needed for kittens.tui.handler)
+    "UP007",  # use X | Y for union types (already used, but don't force it everywhere)
+    "SIM102", # nested if — sometimes clearer than combined condition
+    "SIM108", # ternary — multiline if/else is clearer for this codebase
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["toes"]

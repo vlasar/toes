@@ -13,12 +13,12 @@ Usage in kitty.conf:
 Inspired by https://github.com/Morantron/tmux-fingers
 """
 
+import argparse
+import os
 import re
 import sys
-import os
-import tty
 import termios
-import argparse
+import tty
 from collections import namedtuple
 
 # ---------------------------------------------------------------------------
@@ -33,19 +33,17 @@ RenderConfig = namedtuple("RenderConfig", ["hint_fg", "highlight_fg", "backdrop"
 # ---------------------------------------------------------------------------
 
 BUILTIN_PATTERNS = {
-    "url": re.compile(
-        r"(?:https?://|git@|git://|ssh://|ftp://|file:///)[^\s\)\]\}>\"\']+"
-    ),
+    "url": re.compile(r"(?:https?://|git@|git://|ssh://|ftp://|file:///)[^\s\)\]\}>\"\']+"),
     "path": re.compile(
-        r"(?<!\w)"                       # not preceded by a word char
-        r"(?:~|\.\.?)?"                  # optional ~, ., or ..
-        r"(?:/[\w.\-@]+)+"              # one or more /segment
-        r"/?"                            # optional trailing slash
+        r"(?<!\w)"  # not preceded by a word char
+        r"(?:~|\.\.?)?"  # optional ~, ., or ..
+        r"(?:/[\w.\-@]+)+"  # one or more /segment
+        r"/?"  # optional trailing slash
     ),
     "sha": re.compile(
-        r"(?<![0-9a-fA-F])"             # not preceded by hex
-        r"[0-9a-f]{7,40}"               # 7-40 hex chars (lowercase)
-        r"(?![0-9a-fA-F])"              # not followed by hex
+        r"(?<![0-9a-fA-F])"  # not preceded by hex
+        r"[0-9a-f]{7,40}"  # 7-40 hex chars (lowercase)
+        r"(?![0-9a-fA-F])"  # not followed by hex
     ),
     # git status output patterns:
     #   modified:   src/foo.py
@@ -59,7 +57,8 @@ BUILTIN_PATTERNS = {
     "git-status": re.compile(
         r"(?:"
         # Long format with status keyword: "        modified:   path"
-        r"(?:modified|new file|deleted|renamed|copied|typechange|both modified|both added|both deleted):\s+"
+        r"(?:modified|new file|deleted|renamed|copied|typechange"
+        r"|both modified|both added|both deleted):\s+"
         r"|"
         # Short format at line start: XY<space> where XY are git status codes
         # At least one must be a non-space status char (M, A, D, R, C, U, T, ?, !)
@@ -68,9 +67,10 @@ BUILTIN_PATTERNS = {
         # Untracked/ignored files in long format: bare filename after leading whitespace
         # (git status uses a single \t for indentation)
         # Negative lookahead excludes lines with a status keyword (handled above)
-        r"(?:^[ \t]+)(?!(?:modified|new file|deleted|renamed|copied|typechange|both modified|both added|both deleted):)"
+        r"(?:^[ \t]+)(?!(?:modified|new file|deleted|renamed|copied|typechange"
+        r"|both modified|both added|both deleted):)"
         r")"
-        r"([\w.\-@~][\w.\-@~/]*)"        # capture the file path
+        r"([\w.\-@~][\w.\-@~/]*)"  # capture the file path
     ),
     # git diff output: "a/path" or "b/path", and "+++ b/path" / "--- a/path"
     "git-diff": re.compile(
@@ -91,9 +91,15 @@ _GROUP_EXTRACT_PATTERNS = {"git-status", "git-diff"}
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b\]8;[^\x07]*\x07")
 
 ANSI_COLORS = {
-    "green": "32", "red": "31", "blue": "34", "magenta": "35",
-    "cyan": "36", "yellow": "33", "white": "37",
+    "green": "32",
+    "red": "31",
+    "blue": "34",
+    "magenta": "35",
+    "cyan": "36",
+    "yellow": "33",
+    "white": "37",
 }
+
 
 def strip_ansi(text: str) -> str:
     """Remove ANSI escape sequences from text."""
@@ -122,6 +128,7 @@ def ansi_highlight_style(fg: str = "yellow") -> str:
 # Terminal size
 # ---------------------------------------------------------------------------
 
+
 def get_terminal_size():
     """Get terminal rows and columns."""
     s = os.get_terminal_size()
@@ -131,6 +138,7 @@ def get_terminal_size():
 # ---------------------------------------------------------------------------
 # Pattern matching
 # ---------------------------------------------------------------------------
+
 
 def find_matches(lines: list[str], pattern_names: list[str]) -> list[Match]:
     """Find all pattern matches across all screen lines.
@@ -191,6 +199,7 @@ def find_matches(lines: list[str], pattern_names: list[str]) -> list[Match]:
 # Hint generation (prefix-free codes)
 # ---------------------------------------------------------------------------
 
+
 def generate_hints(count: int, alphabet: str) -> list[str]:
     """Generate prefix-free hint strings for `count` matches.
 
@@ -217,6 +226,7 @@ def generate_hints(count: int, alphabet: str) -> list[str]:
     # remain as short single-char hints. Each expansion removes one hint and
     # adds n children (net gain: n - 1), preserving prefix-freedom.
     from collections import deque
+
     queue = deque(reversed(alpha))
     while len(queue) < count:
         prefix = queue.popleft()
@@ -227,13 +237,14 @@ def generate_hints(count: int, alphabet: str) -> list[str]:
 
     # Sort: shorter hints first, then by alphabet position for ergonomic ordering
     alpha_rank = {ch: i for i, ch in enumerate(alpha)}
-    hints.sort(key=lambda h: (len(h),) + tuple(alpha_rank.get(c, 0) for c in h))
+    hints.sort(key=lambda h: (len(h), *tuple(alpha_rank.get(c, 0) for c in h)))
     return hints
 
 
 # ---------------------------------------------------------------------------
 # Overlay rendering
 # ---------------------------------------------------------------------------
+
 
 def render_overlay(
     plain_lines: list[str],
@@ -278,7 +289,7 @@ def render_overlay(
         # Build the line with hints
         parts: list[str] = []
         pos = 0
-        for col_start, col_end, hint, midx in row_matches:
+        for col_start, col_end, hint, _midx in row_matches:
             # Text before this match
             if pos < col_start:
                 segment = plain[pos:col_start]
@@ -293,10 +304,8 @@ def render_overlay(
             # Show hint with special styling
             # If user has typed a partial hint, highlight the typed portion
             if typed and hint.startswith(typed):
-                remaining_hint = hint[len(typed):]
-                hint_display = (
-                    hint_style + "[" + remaining_hint + "]" + reset
-                )
+                remaining_hint = hint[len(typed) :]
+                hint_display = hint_style + "[" + remaining_hint + "]" + reset
             else:
                 hint_display = hint_style + "[" + hint + "]" + reset
 
@@ -338,16 +347,13 @@ def _filter_hints(
     """Return only hints that match the typed prefix."""
     if not typed:
         return hint_to_match
-    return {
-        h: indices
-        for h, indices in hint_to_match.items()
-        if h.startswith(typed)
-    }
+    return {h: indices for h, indices in hint_to_match.items() if h.startswith(typed)}
 
 
 # ---------------------------------------------------------------------------
 # Clipboard
 # ---------------------------------------------------------------------------
+
 
 def copy_to_clipboard(text: str) -> None:
     """Copy text to system clipboard using OSC 52 escape sequence.
@@ -389,6 +395,7 @@ def copy_to_clipboard(text: str) -> None:
 # Terminal raw mode
 # ---------------------------------------------------------------------------
 
+
 class raw_tty:
     """Context manager for reading from /dev/tty in raw mode."""
 
@@ -407,6 +414,7 @@ class raw_tty:
 # Keyboard input
 # ---------------------------------------------------------------------------
 
+
 def read_key(fd: int) -> str:
     """Read a single keypress from the terminal."""
     ch = os.read(fd, 1)
@@ -417,11 +425,12 @@ def read_key(fd: int) -> str:
         # Try to read more (arrow keys etc.)
         # Lazy import: select is only needed during the interactive loop.
         import select
+
         if select.select([fd], [], [], 0.05)[0]:
             extra = os.read(fd, 10)
             return "ESC+" + extra.decode("utf-8", errors="replace")
         return "ESC"
-    if b == 3:   # Ctrl-C
+    if b == 3:  # Ctrl-C
         return "CTRL-C"
     if b == 127 or b == 8:  # Backspace
         return "BACKSPACE"
@@ -433,6 +442,7 @@ def read_key(fd: int) -> str:
 # ---------------------------------------------------------------------------
 # Main (runs in overlay window)
 # ---------------------------------------------------------------------------
+
 
 def run_input_loop(
     tty_fd: int,
@@ -448,10 +458,17 @@ def run_input_loop(
     typed = ""
 
     def redraw():
-        sys.stdout.write(render_overlay(
-            plain_lines, matches, hint_to_match, typed,
-            rows, cols, config,
-        ))
+        sys.stdout.write(
+            render_overlay(
+                plain_lines,
+                matches,
+                hint_to_match,
+                typed,
+                rows,
+                cols,
+                config,
+            )
+        )
         sys.stdout.flush()
 
     redraw()
@@ -500,7 +517,7 @@ def run_input_loop(
 
         # If only one hint remains and fully typed, select it
         if len(remaining) == 1:
-            hint = list(remaining.keys())[0]
+            hint = next(iter(remaining))
             if hint == typed:
                 return matches[remaining[hint][0]].text
 
@@ -586,7 +603,7 @@ def main(args: list[str]) -> str | None:
 
     # Map hint -> match indices
     hint_to_match: dict[str, list[int]] = {}
-    for hint, (text, indices) in zip(hint_labels, unique_texts.items()):
+    for hint, (_text, indices) in zip(hint_labels, unique_texts.items(), strict=False):
         hint_to_match[hint] = indices
 
     # Pre-compute stripped lines once (used by render_overlay on every keypress)
@@ -595,8 +612,14 @@ def main(args: list[str]) -> str | None:
     # Run the interactive hint selection loop
     with raw_tty() as fd:
         return run_input_loop(
-            fd, matches, hint_to_match, plain_lines,
-            alphabet, rows, cols, config,
+            fd,
+            matches,
+            hint_to_match,
+            plain_lines,
+            alphabet,
+            rows,
+            cols,
+            config,
         )
 
 
@@ -604,7 +627,7 @@ def main(args: list[str]) -> str | None:
 # Result handler (runs inside kitty process)
 # ---------------------------------------------------------------------------
 
-from kittens.tui.handler import result_handler  # noqa: E402
+from kittens.tui.handler import result_handler
 
 
 @result_handler(type_of_input="text")

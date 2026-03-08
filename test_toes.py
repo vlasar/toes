@@ -1,23 +1,22 @@
 """Tests for toes.py — pattern matching, hint generation, rendering, and ANSI helpers."""
 
-import pytest
 from toes import (
+    ANSI_COLORS,
     Match,
     RenderConfig,
-    strip_ansi,
+    _filter_hints,
+    ansi_highlight_style,
+    ansi_hint_style,
     find_matches,
     generate_hints,
     render_overlay,
-    _filter_hints,
-    ansi_hint_style,
-    ansi_highlight_style,
-    ANSI_COLORS,
+    strip_ansi,
 )
-
 
 # ---------------------------------------------------------------------------
 # strip_ansi
 # ---------------------------------------------------------------------------
+
 
 class TestStripAnsi:
     def test_plain_text(self):
@@ -40,6 +39,7 @@ class TestStripAnsi:
 # find_matches — URL pattern
 # ---------------------------------------------------------------------------
 
+
 class TestFindMatchesUrl:
     def test_http_url(self):
         matches = find_matches(["visit https://example.com/path today"], ["url"])
@@ -59,6 +59,7 @@ class TestFindMatchesUrl:
 # ---------------------------------------------------------------------------
 # find_matches — path pattern
 # ---------------------------------------------------------------------------
+
 
 class TestFindMatchesPath:
     def test_absolute_path(self):
@@ -86,6 +87,7 @@ class TestFindMatchesPath:
 # find_matches — SHA pattern
 # ---------------------------------------------------------------------------
 
+
 class TestFindMatchesSha:
     def test_short_sha(self):
         matches = find_matches(["commit a1b2c3d fixed the bug"], ["sha"])
@@ -111,6 +113,7 @@ class TestFindMatchesSha:
 # ---------------------------------------------------------------------------
 # find_matches — git-status pattern
 # ---------------------------------------------------------------------------
+
 
 class TestFindMatchesGitStatus:
     def test_long_format_modified(self):
@@ -143,6 +146,7 @@ class TestFindMatchesGitStatus:
 # find_matches — git-diff pattern
 # ---------------------------------------------------------------------------
 
+
 class TestFindMatchesGitDiff:
     def test_plus_prefix(self):
         matches = find_matches(["+++ b/src/app.py"], ["git-diff"])
@@ -158,6 +162,7 @@ class TestFindMatchesGitDiff:
 # ---------------------------------------------------------------------------
 # find_matches — overlap resolution and dedup
 # ---------------------------------------------------------------------------
+
 
 class TestFindMatchesOverlap:
     def test_overlapping_keeps_longer(self):
@@ -186,6 +191,7 @@ class TestFindMatchesOverlap:
 # find_matches — multiple patterns
 # ---------------------------------------------------------------------------
 
+
 class TestFindMatchesMultiplePatterns:
     def test_all_patterns(self):
         lines = [
@@ -211,6 +217,7 @@ class TestFindMatchesMultiplePatterns:
 # ---------------------------------------------------------------------------
 # generate_hints
 # ---------------------------------------------------------------------------
+
 
 class TestGenerateHints:
     def test_zero(self):
@@ -273,6 +280,7 @@ class TestGenerateHints:
 # _filter_hints
 # ---------------------------------------------------------------------------
 
+
 class TestFilterHints:
     def test_empty_typed(self):
         h = {"a": [0], "s": [1]}
@@ -297,6 +305,7 @@ class TestFilterHints:
 # render_overlay
 # ---------------------------------------------------------------------------
 
+
 class TestRenderOverlay:
     def make_config(self, **kwargs):
         defaults = {"hint_fg": "green", "highlight_fg": "yellow", "backdrop": True}
@@ -305,16 +314,26 @@ class TestRenderOverlay:
 
     def test_no_matches_dims_lines(self):
         output = render_overlay(
-            ["hello world"], [], {},
-            typed="", rows=2, cols=80, config=self.make_config(),
+            ["hello world"],
+            [],
+            {},
+            typed="",
+            rows=2,
+            cols=80,
+            config=self.make_config(),
         )
         # Should contain dim escape code
         assert "\x1b[2m" in output
 
     def test_no_backdrop_no_dim(self):
         output = render_overlay(
-            ["hello world"], [], {},
-            typed="", rows=2, cols=80, config=self.make_config(backdrop=False),
+            ["hello world"],
+            [],
+            {},
+            typed="",
+            rows=2,
+            cols=80,
+            config=self.make_config(backdrop=False),
         )
         assert "\x1b[2m" not in output
 
@@ -322,8 +341,13 @@ class TestRenderOverlay:
         matches = [Match(row=0, col_start=0, col_end=5, text="hello", pattern_name="path")]
         hint_to_match = {"a": [0]}
         output = render_overlay(
-            ["hello world"], matches, hint_to_match,
-            typed="", rows=2, cols=80, config=self.make_config(),
+            ["hello world"],
+            matches,
+            hint_to_match,
+            typed="",
+            rows=2,
+            cols=80,
+            config=self.make_config(),
         )
         assert "[a]" in output
         assert "hello" in output
@@ -332,24 +356,39 @@ class TestRenderOverlay:
         matches = [Match(row=0, col_start=0, col_end=5, text="hello", pattern_name="path")]
         hint_to_match = {"ab": [0]}
         output = render_overlay(
-            ["hello world"], matches, hint_to_match,
-            typed="a", rows=2, cols=80, config=self.make_config(),
+            ["hello world"],
+            matches,
+            hint_to_match,
+            typed="a",
+            rows=2,
+            cols=80,
+            config=self.make_config(),
         )
         # After typing "a", only the remaining "b" should show in the hint
         assert "[b]" in output
 
     def test_status_line_present(self):
         output = render_overlay(
-            ["hello"], [], {},
-            typed="", rows=2, cols=40, config=self.make_config(),
+            ["hello"],
+            [],
+            {},
+            typed="",
+            rows=2,
+            cols=40,
+            config=self.make_config(),
         )
         assert "toes:" in output
         assert "ESC" in output
 
     def test_typed_shown_in_status(self):
         output = render_overlay(
-            ["hello"], [], {},
-            typed="ab", rows=2, cols=40, config=self.make_config(),
+            ["hello"],
+            [],
+            {},
+            typed="ab",
+            rows=2,
+            cols=40,
+            config=self.make_config(),
         )
         assert "'ab'" in output
 
@@ -357,6 +396,7 @@ class TestRenderOverlay:
 # ---------------------------------------------------------------------------
 # ANSI style helpers
 # ---------------------------------------------------------------------------
+
 
 class TestAnsiHelpers:
     def test_hint_style_default(self):

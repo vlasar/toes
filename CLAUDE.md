@@ -8,13 +8,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 There is no build step and no external dependencies beyond Python 3's stdlib and kitty's `kittens.tui.handler`.
 
-## Running tests
+## Commands
 
-```
-uv run --with pytest pytest test_toes.py -v
+```sh
+uv run --with pytest pytest test_toes.py -v  # run tests
+uv run --with ruff ruff check .              # lint
+uv run --with ruff ruff format .             # format
 ```
 
-`conftest.py` stubs kitty-internal imports (`kittens.tui.handler`) so tests can import `toes.py` outside of kitty.
+`conftest.py` stubs kitty-internal imports (`kittens.tui.handler`) so tests can import `toes.py` outside of kitty. Ruff config is in `pyproject.toml`.
 
 ## Installation / manual testing
 
