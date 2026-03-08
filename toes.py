@@ -194,12 +194,14 @@ def find_matches(lines: list[str], pattern_names: list[str]) -> list[Match]:
 def generate_hints(count: int, alphabet: str) -> list[str]:
     """Generate prefix-free hint strings for `count` matches.
 
-    Uses a strategy similar to tmux-fingers:
+    Uses a BFS expansion strategy:
     - If count <= len(alphabet): single-character hints
-    - Otherwise: generate multi-character prefix-free codes
+    - Otherwise: expand the least-ergonomic (last in alphabet) characters into
+      multi-character hints first, keeping the most-ergonomic characters as short
+      single-char hints.
 
-    Hints are assigned so the shortest hints go to the earliest matches
-    (top of screen).
+    Hints are sorted shortest-first so the easiest hints go to the earliest
+    matches (top of screen).
     """
     if count == 0:
         return []
@@ -210,55 +212,23 @@ def generate_hints(count: int, alphabet: str) -> list[str]:
     if count <= n:
         return alpha[:count]
 
-    # Multi-character hints using a prefix-free code
-    # Strategy: reserve some single-char hints as prefixes for longer hints
-    # This is a simplified Huffman-like approach
-    hints: list[str] = []
-    _generate_prefix_free(hints, count, alpha, "")
-    return hints[:count]
-
-
-def _generate_prefix_free(hints: list[str], needed: int, alpha: list[str], prefix: str):
-    """Recursively generate prefix-free codes."""
-    if len(hints) >= needed:
-        return
-
-    n = len(alpha)
-
-    if not prefix:
-        # First level: decide how many single-char vs multi-char
-        # Use as many single chars as possible, but reserve some as prefixes
-        remaining_after_singles = needed - n
-        if remaining_after_singles <= 0:
-            hints.extend(alpha[:needed])
-            return
-
-        # How many prefix chars do we need?
-        # Each prefix char can generate n additional hints (prefix + char)
-        prefixes_needed = (remaining_after_singles + n - 1) // n
-        prefixes_needed = min(prefixes_needed, n)
-
-        # The first chars become prefixes (for multi-char hints)
-        # The rest are single-char hints
-        prefix_chars = alpha[:prefixes_needed]
-        single_chars = alpha[prefixes_needed:]
-
-        # Add single-char hints first (they go to later matches, i.e.,
-        # bottom of screen — but we'll reverse at the end so short hints
-        # go to top)
-        for ch in single_chars:
-            if len(hints) < needed:
-                hints.append(ch)
-
-        # Add multi-char hints
-        for pch in prefix_chars:
-            for sch in alpha:
-                if len(hints) < needed:
-                    hints.append(pch + sch)
-    else:
+    # BFS expansion: start with all single chars in reverse-ergonomic order.
+    # Expand the front (least ergonomic) first so the most ergonomic chars
+    # remain as short single-char hints. Each expansion removes one hint and
+    # adds n children (net gain: n - 1), preserving prefix-freedom.
+    from collections import deque
+    queue = deque(reversed(alpha))
+    while len(queue) < count:
+        prefix = queue.popleft()
         for ch in alpha:
-            if len(hints) < needed:
-                hints.append(prefix + ch)
+            queue.append(prefix + ch)
+
+    hints = list(queue)[:count]
+
+    # Sort: shorter hints first, then by alphabet position for ergonomic ordering
+    alpha_rank = {ch: i for i, ch in enumerate(alpha)}
+    hints.sort(key=lambda h: (len(h),) + tuple(alpha_rank.get(c, 0) for c in h))
+    return hints
 
 
 # ---------------------------------------------------------------------------
